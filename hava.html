@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<title>Hava proqnozu</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b3a5c">
+<style>
+:root{--top:#2c5d8f;--bot:#7fb2dd;}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;background:linear-gradient(var(--top),var(--bot));transition:background 1s;overflow-x:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+main{position:relative;z-index:1;max-width:520px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) 18px 40px}
+.row{display:flex;gap:8px}
+input{flex:1;min-width:0;padding:14px 16px;border:0;border-radius:14px;font-size:17px;background:rgba(255,255,255,.22);color:#fff;outline:none}
+input::placeholder{color:rgba(255,255,255,.75)}
+input:focus{background:rgba(255,255,255,.32)}
+button{border:0;border-radius:14px;padding:0 18px;font-size:16px;font-weight:600;background:#fff;color:#1b3a5c;cursor:pointer}
+.msg{margin:18px 4px;font-size:16px;line-height:1.4;opacity:.95}
+.picks{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.picks button{text-align:left;padding:12px 14px;background:rgba(255,255,255,.2);color:#fff;font-weight:500}
+.now{text-align:center;margin:34px 0 10px}
+.now .ico{font-size:84px;line-height:1;animation:float 4s ease-in-out infinite}
+.now .temp{font-size:78px;font-weight:300;line-height:1.05}
+.now .place{font-size:20px;font-weight:600}
+.now .desc{font-size:18px;opacity:.95;margin-top:2px}
+.say{background:rgba(255,255,255,.18);backdrop-filter:blur(8px);border-radius:16px;padding:14px 16px;margin:18px 0;line-height:1.45;font-size:16px}
+h2{font-size:15px;font-weight:600;margin:20px 4px 8px;opacity:.9}
+.hours{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
+.h{flex:0 0 auto;width:66px;text-align:center;padding:10px 4px;border-radius:14px;background:rgba(255,255,255,.18)}
+.h b{display:block;font-weight:600;font-size:15px}
+.h span{display:block;font-size:26px;margin:4px 0}
+.h small{display:block;opacity:.85;font-size:12px;margin-top:2px}
+.days{display:flex;flex-direction:column;gap:6px}
+.d{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;background:rgba(255,255,255,.18)}
+.d .n{flex:1}.d .i{font-size:24px}.d .t{font-variant-numeric:tabular-nums}
+@keyframes float{50%{transform:translateY(-8px)}}
+@media (prefers-reduced-motion:reduce){.now .ico{animation:none}}
+</style>
+</head>
+<body>
+<canvas id="fx"></canvas>
+<main>
+  <div class="row">
+    <input id="q" placeholder="Şəhər və ya kənd adı (məs: Təzavadı)" autocomplete="off" enterkeyhint="search">
+    <button id="go" type="button">Axtar</button>
+  </div>
+  <div id="out"><p class="msg">Yaşayış məntəqəsinin adını yaz və “Axtar” düyməsinə bas. Məsələn: Bakı, Masallı, Təzavadı.</p></div>
+</main>
+<script>
+const WMO={0:["Aydın","sun","☀️"],1:["Əsasən aydın","sun","🌤️"],2:["Az buludlu","cloud","⛅"],3:["Bulaqlı","cloud","☁️"],
+45:["Dumanlı","fog","🌫️"],48:["Şaxtalı duman","fog","🌫️"],51:["Çiskin","rain","🌦️"],53:["Çiskin","rain","🌦️"],55:["Güclü çiskin","rain","🌧️"],
+56:["Dondurucu çiskin","rain","🌧️"],57:["Dondurucu çiskin","rain","🌧️"],61:["Yağışlı","rain","🌧️"],63:["Yağışlı","rain","🌧️"],65:["Güclü yağış","rain","🌧️"],
+66:["Dondurucu yağış","rain","🌧️"],67:["Dondurucu yağış","rain","🌧️"],71:["Qar","snow","🌨️"],73:["Qar","snow","❄️"],75:["Güclü qar","snow","❄️"],77:["Qar dənələri","snow","❄️"],
+80:["Leysan","rain","🌦️"],81:["Leysan","rain","🌧️"],82:["Güclü leysan","rain","⛈️"],85:["Qarlı leysan","snow","🌨️"],86:["Güclü qarlı leysan","snow","🌨️"],
+95:["Tufan, ildırım","storm","⛈️"],96:["Dolu ilə tufan","storm","⛈️"],99:["Dolu ilə tufan","storm","⛈️"]};
+const info=c=>WMO[c]||["Naməlum","cloud","☁️"];
+const $=id=>document.getElementById(id), out=$("out");
+const DAYS=["Bazar","B.e.","Ç.a.","Çərşənbə","C.a.","Cümə","Şənbə"];
+let mode="sun",night=false,P=[],flash=0;
+
+function go(){const q=$("q").value.trim();if(!q)return msg("Əvvəlcə yaşayış məntəqəsinin adını yaz.");search(q)}
+$("go").addEventListener("click",go);
+$("q").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();go()}});
+
+async function getJSON(u){
+  let tm;
+  const timeout=new Promise((_,rej)=>{tm=setTimeout(()=>rej(new Error("vaxt bitdi")),15000)});
+  try{
+    const r=await Promise.race([fetch(u),timeout]);
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    return await r.json();
+  }finally{clearTimeout(tm)}
+}
+async function geo(name){
+  const d=await getJSON(`https://geocoding-api.open-meteo.com/v1/search?count=6&language=az&name=${encodeURIComponent(name)}`);
+  return d.results||[];
+}
+async function search(q){
+  msg("Axtarılır...");
+  try{
+    // əvvəl bütün mətnlə, tapılmasa sözlərlə (uzundan qısaya) yoxlayır
+    const words=q.split(/[\s,]+/).filter(w=>w.length>2).sort((a,b)=>b.length-a.length);
+    let res=await geo(q);
+    for(let i=0;!res.length&&i<words.length;i++)res=await geo(words[i]);
+    if(!res.length)return msg("Tapılmadı. Yaxınlıqdakı rayon və ya şəhər adını yaz (məs: Masallı).");
+    if(res.length===1)return load(res[0]);
+    out.innerHTML='<p class="msg">Bir neçə nəticə tapıldı, birini seç:</p><div class="picks"></div>';
+    res.forEach(p=>{const b=document.createElement("button");
+      b.textContent=[p.name,p.admin2,p.admin1,p.country].filter(Boolean).join(", ");
+      b.onclick=()=>load(p);out.querySelector(".picks").appendChild(b)});
+  }catch(e){fail(e)}
+}
+function fail(e){msg("Məlumat alınmadı ("+(e&&e.message?e.message:"naməlum xəta")+"). İnterneti yoxla. Əgər faylı Claude və ya WhatsApp daxilində açmısansa, onu telefonun brauzerində (Chrome/Safari) aç.")}
+function msg(t){out.innerHTML="";const p=document.createElement("p");p.className="msg";p.textContent=t;out.appendChild(p)}
+
+async function load(p){
+  msg("Hava məlumatı yüklənir...");
+  try{
+    const u=`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}`+
+    `&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m`+
+    `&hourly=temperature_2m,weather_code,precipitation_probability`+
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max`+
+    `&timezone=auto&forecast_days=4`;
+    show(p,await getJSON(u));
+  }catch(e){fail(e)}
+}
+
+function show(p,d){
+  const c=d.current,[desc,type,ico]=info(c.weather_code);
+  mode=type;night=!c.is_day;theme();
+  const H=d.hourly,i0=Math.max(0,H.time.indexOf(c.time.slice(0,13)+":00")),idx=[];
+  for(let k=1;k<=12&&i0+k<H.time.length;k++)idx.push(i0+k);
+  // qısa xülasə
+  let say=`İndi ${desc.toLowerCase()}, ${Math.round(c.temperature_2m)}°. Hiss olunan: ${Math.round(c.apparent_temperature)}°, külək ${Math.round(c.wind_speed_10m)} km/saat.`;
+  const wet=idx.find(i=>["rain","snow","storm"].includes(info(H.weather_code[i])[1])&&H.precipitation_probability[i]>=40);
+  if(wet!==undefined&&!["rain","snow","storm"].includes(type))say+=` Saat ${H.time[wet].slice(11,16)} radələrində ${info(H.weather_code[wet])[0].toLowerCase()} gözlənilir.`;
+  else if(["rain","snow","storm"].includes(type)){const dry=idx.find(i=>!["rain","snow","storm"].includes(info(H.weather_code[i])[1]));
+    say+=dry!==undefined?` Saat ${H.time[dry].slice(11,16)} radələrində kəsilməsi gözlənilir.`:` Yaxın saatlarda davam edəcək.`;}
+  const last=idx[idx.length-1];
+  if(last!==undefined)say+=` Saat ${H.time[last].slice(11,16)}-da ${Math.round(H.temperature_2m[last])}° olacaq.`;
+
+  out.innerHTML="";
+  const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+  const now=el("div","now");
+  now.append(el("div","ico",ico),el("div","temp",Math.round(c.temperature_2m)+"°"),
+    el("div","place",[p.name,p.admin2||p.admin1].filter(Boolean).join(", ")),el("div","desc",desc));
+  out.append(now,el("div","say",say),el("h2","","Növbəti saatlar"));
+  const hs=el("div","hours");
+  idx.forEach(i=>{const h=el("div","h");
+    h.append(el("b","",H.time[i].slice(11,16)),el("span","",info(H.weather_code[i])[2]),
+      el("b","",Math.round(H.temperature_2m[i])+"°"),el("small","","💧"+(H.precipitation_probability[i]??0)+"%"));hs.append(h)});
+  out.append(hs,el("h2","","Növbəti günlər"));
+  const ds=el("div","days");
+  d.daily.time.forEach((t,i)=>{const dd=el("div","d"),dt=new Date(t+"T12:00");
+    dd.append(el("span","n",i===0?"Bu gün":i===1?"Sabah":DAYS[dt.getDay()]),el("span","i",info(d.daily.weather_code[i])[2]),
+      el("span","t",Math.round(d.daily.temperature_2m_min[i])+"° / "+Math.round(d.daily.temperature_2m_max[i])+"°"));ds.append(dd)});
+  out.append(ds);
+  window.scrollTo(0,0);
+}
+
+/* ---- Fon və animasiya ---- */
+const cv=$("fx"),g=cv.getContext("2d");let W,Hh;
+function size(){const r=devicePixelRatio||1;W=innerWidth;Hh=innerHeight;cv.width=W*r;cv.height=Hh*r;g.setTransform(r,0,0,r,0,0);seed()}
+addEventListener("resize",size);
+const SKY={sun:["#2a7fd0","#8fd0ff"],cloud:["#5b7389","#a9bccb"],fog:["#7d8b96","#c3cbd1"],rain:["#2d3e55","#62788f"],snow:["#5d7a96","#c9d9e6"],storm:["#1c2433","#475268"]};
+function theme(){let [a,b]=SKY[mode];if(night){a="#0b1530";b=mode==="sun"?"#233a6b":"#2a3446"}
+  document.documentElement.style.setProperty("--top",a);document.documentElement.style.setProperty("--bot",b);seed()}
+function seed(){P=[];const n=mode==="rain"?160:mode==="storm"?230:mode==="snow"?90:0;
+  for(let i=0;i<n;i++)P.push({x:Math.random()*W,y:Math.random()*Hh,s:Math.random(),r:Math.random()*2+1});
+  if(["cloud","rain","storm","fog","sun"].includes(mode)){const m=mode==="sun"?2:mode==="fog"?5:6;
+    for(let i=0;i<m;i++)P.push({cloud:1,x:Math.random()*W,y:40+Math.random()*Hh*.4,w:120+Math.random()*160,s:.15+Math.random()*.3})}
+  if(night&&mode==="sun")for(let i=0;i<60;i++)P.push({star:1,x:Math.random()*W,y:Math.random()*Hh*.6,r:Math.random()*1.5+.3,s:Math.random()*6})}
+function cloud(x,y,w,a){g.fillStyle=`rgba(255,255,255,${a})`;g.beginPath();
+  g.ellipse(x,y,w/2,w/6,0,0,7);g.ellipse(x-w/5,y-w/8,w/4,w/7,0,0,7);g.ellipse(x+w/6,y-w/6,w/3.5,w/6,0,0,7);g.fill()}
+let t=0;
+function frame(){t+=.016;g.clearRect(0,0,W,Hh);
+  const dark=mode==="storm"||mode==="rain"||night;
+  if(mode==="sun"){const x=W*.78,y=110;
+    if(night){g.fillStyle="#f4f1d8";g.beginPath();g.arc(x,y,34,0,7);g.fill();g.fillStyle="#0b1530";g.beginPath();g.arc(x+14,y-6,30,0,7);g.fill()}
+    else{const gr=g.createRadialGradient(x,y,10,x,y,170);gr.addColorStop(0,"rgba(255,244,170,.95)");gr.addColorStop(.25,"rgba(255,225,120,.45)");gr.addColorStop(1,"rgba(255,225,120,0)");
+      g.fillStyle=gr;g.fillRect(0,0,W,Hh);g.save();g.translate(x,y);g.rotate(t*.15);g.strokeStyle="rgba(255,240,170,.35)";g.lineWidth=4;
+      for(let i=0;i<12;i++){g.rotate(Math.PI/6);g.beginPath();g.moveTo(52,0);g.lineTo(92+Math.sin(t*2+i)*8,0);g.stroke()}g.restore();
+      g.fillStyle="#fff3b0";g.beginPath();g.arc(x,y,40,0,7);g.fill()}}
+  for(const p of P){
+    if(p.star){g.fillStyle=`rgba(255,255,255,${.4+.6*Math.abs(Math.sin(t+p.s))})`;g.beginPath();g.arc(p.x,p.y,p.r,0,7);g.fill()}
+    else if(p.cloud){p.x+=p.s;if(p.x-p.w>W)p.x=-p.w;cloud(p.x,p.y,p.w,mode==="fog"?.35:dark?.28:.55)}
+    else if(mode==="snow"){p.y+=.6+p.s*1.2;p.x+=Math.sin(t*2+p.s*9)*.5;if(p.y>Hh){p.y=-5;p.x=Math.random()*W}
+      g.fillStyle="rgba(255,255,255,.9)";g.beginPath();g.arc(p.x,p.y,p.r,0,7);g.fill()}
+    else{const sp=(mode==="storm"?16:12)+p.s*8;p.y+=sp;p.x-=sp*.18;if(p.y>Hh){p.y=-20;p.x=Math.random()*(W+100)}
+      g.strokeStyle="rgba(190,215,255,.6)";g.lineWidth=1.2;g.beginPath();g.moveTo(p.x,p.y);g.lineTo(p.x+sp*.18,p.y-sp*1.3);g.stroke()}}
+  if(mode==="storm"){if(!flash&&Math.random()<.006)flash=1;if(flash>0){g.fillStyle=`rgba(255,255,255,${flash*.55})`;g.fillRect(0,0,W,Hh);flash-=.06;if(flash<0)flash=0}}
+  if(mode==="fog"){const gr=g.createLinearGradient(0,0,0,Hh);gr.addColorStop(0,"rgba(255,255,255,.05)");gr.addColorStop(1,"rgba(255,255,255,.3)");g.fillStyle=gr;g.fillRect(0,0,W,Hh)}
+  requestAnimationFrame(frame)}
+size();theme();frame();
+</script>
+</body>
+</html>
